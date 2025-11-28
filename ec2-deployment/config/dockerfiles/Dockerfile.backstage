@@ -1,0 +1,174 @@
+# Multi-stage build for Backstage
+FROM node:18-alpine AS builder
+
+WORKDIR /app
+
+# Install build dependencies
+RUN apk add --no-cache python3 make g++ git
+
+# Enable Corepack to use the correct Yarn version from package.json
+RUN corepack enable && corepack prepare yarn@4.4.1 --activate
+
+# Copy configuration files first (needed for Yarn 4)
+COPY .yarnrc.yml .yarn/releases/ ./
+COPY package.json yarn.lock* ./
+COPY backstage.json ./
+
+# Copy package.json files for all packages (needed for workspace resolution)
+COPY packages/*/package.json ./packages/
+RUN for pkg in packages/*/; do \
+        pkg_name=$(basename "$pkg") && \
+        mkdir -p "$pkg" && \
+        if [ -f "${pkg}package.json" ]; then \
+            echo "✓ Found package.json for $pkg_name"; \
+        fi; \
+    done
+
+# Copy all remaining files (including source files)
+# Note: deploy.sh fixes .dockerignore before build to ensure src directories are included
+COPY . .
+
+# Verify source files are present
+RUN echo "Verifying source files are present..." && \
+    if [ ! -f /app/packages/backend/src/index.ts ]; then \
+        echo "❌ ERROR: /app/packages/backend/src/index.ts not found!" && \
+        echo "This indicates .dockerignore is still excluding packages/*/src" && \
+        echo "Contents of /app/packages/backend:" && \
+        ls -la /app/packages/backend/ 2>/dev/null || echo "Directory does not exist" && \
+        echo "" && \
+        echo "SOLUTION: The deploy.sh script should fix .dockerignore before building." && \
+        echo "If this error persists, manually check and fix backstage-instance/.dockerignore" && \
+        echo "It should NOT contain 'packages/*/src' - only test file exclusions are allowed." && \
+        exit 1; \
+    else \
+        echo "✓ Verified: /app/packages/backend/src/index.ts exists"; \
+    fi
+
+# Install dependencies (after copying source code so Yarn 4 configuration is available)
+# Try --immutable first for reproducible builds, but fall back to regular install
+# if the lockfile is out of sync (common when dependencies are updated)
+# In Yarn 4, --immutable is equivalent to --frozen-lockfile in Yarn 1.x
+# Omit --production flag to install all dependencies including devDependencies
+RUN if [ -f yarn.lock ]; then \
+        yarn install --immutable || { \
+            echo "⚠️  Lockfile is out of sync, updating it..." && \
+            yarn install; \
+        }; \
+    else \
+        yarn install; \
+    fi
+
+# Build the backend
+RUN yarn build:backend
+
+# Build the frontend app (needed for app-backend plugin to serve static content)
+RUN yarn workspace app build
+
+# Verify static files were built correctly
+RUN echo "Verifying static files structure..." && \
+    if [ ! -d /app/packages/app/dist ]; then \
+        echo "❌ ERROR: /app/packages/app/dist directory not found!" && \
+        exit 1; \
+    fi && \
+    if [ ! -d /app/packages/app/dist/static ]; then \
+        echo "⚠️  WARNING: /app/packages/app/dist/static not found, checking dist structure..." && \
+        ls -la /app/packages/app/dist/ && \
+        echo "Creating static symlink if needed..." && \
+        if [ -d /app/packages/app/dist ]; then \
+            echo "✓ dist directory exists, app-backend will serve from dist root"; \
+        fi; \
+    else \
+        echo "✓ Static files directory exists: /app/packages/app/dist/static"; \
+    fi
+
+# Production stage
+FROM node:18-alpine AS production
+
+WORKDIR /app
+
+# Install runtime dependencies
+RUN apk add --no-cache wget curl postgresql-client && \
+    addgroup -g 1001 -S backstage && \
+    adduser -S backstage -u 1001
+
+# Enable Corepack for production stage (needed for yarn commands)
+RUN corepack enable && corepack prepare yarn@4.4.1 --activate
+
+# Copy built application
+COPY --from=builder --chown=backstage:backstage /app/node_modules ./node_modules
+COPY --from=builder --chown=backstage:backstage /app/packages/backend/dist ./packages/backend/dist
+# Copy source files - backstage-cli needs them for runtime even in production
+COPY --from=builder --chown=backstage:backstage /app/packages/backend/src ./packages/backend/src
+COPY --from=builder --chown=backstage:backstage /app/package*.json ./
+# Copy backend package.json for workspace resolution
+COPY --from=builder --chown=backstage:backstage /app/packages/backend/package.json ./packages/backend/
+# Copy app package for workspace resolution (backend depends on it via "app": "link:../app")
+COPY --from=builder --chown=backstage:backstage /app/packages/app/package.json ./packages/app/
+# Copy app dist directory (contains static files served by app-backend plugin)
+# Verify dist structure exists before copying
+RUN --mount=from=builder,source=/app/packages/app/dist,target=/tmp/app-dist,ro \
+    if [ ! -d /tmp/app-dist ]; then \
+        echo "❌ ERROR: /app/packages/app/dist not found in builder stage!" && \
+        exit 1; \
+    fi && \
+    echo "✓ Found app dist directory" && \
+    ls -la /tmp/app-dist/ | head -20 || true
+
+COPY --from=builder --chown=backstage:backstage /app/packages/app/dist ./packages/app/dist
+
+# Verify static files are accessible in production stage
+RUN if [ ! -d /app/packages/app/dist ]; then \
+        echo "❌ ERROR: /app/packages/app/dist not found in production stage!" && \
+        exit 1; \
+    fi && \
+    echo "✓ Static files copied successfully" && \
+    echo "Dist directory contents:" && \
+    ls -la /app/packages/app/dist/ | head -10 || true && \
+    if [ -d /app/packages/app/dist/static ]; then \
+        echo "✓ Found /app/packages/app/dist/static directory"; \
+    else \
+        echo "⚠️  /app/packages/app/dist/static not found, checking structure..." && \
+        echo "The app-backend plugin will serve from dist root if static subdirectory doesn't exist"; \
+    fi
+# Copy yarn.lock if it exists (optional)
+RUN --mount=from=builder,source=/app/yarn.lock,target=/tmp/yarn.lock,rw \
+    if [ -f /tmp/yarn.lock ]; then \
+        cp /tmp/yarn.lock ./yarn.lock && \
+        chown backstage:backstage ./yarn.lock; \
+    fi || true
+
+# Copy Yarn configuration files needed for Corepack
+COPY --from=builder --chown=backstage:backstage /app/.yarnrc.yml ./
+# Copy .yarn/releases if it exists (needed for Yarn 4)
+RUN --mount=from=builder,source=/app/.yarn/releases,target=/tmp/.yarn/releases,ro \
+    if [ -d /tmp/.yarn/releases ]; then \
+        mkdir -p ./.yarn && \
+        cp -r /tmp/.yarn/releases ./.yarn/ && \
+        chown -R backstage:backstage ./.yarn; \
+    fi || true
+
+# Create .yarn directory with proper permissions before switching users
+RUN mkdir -p /app/.yarn && \
+    chown -R backstage:backstage /app && \
+    chmod -R u+w /app
+
+# Copy configuration files
+# Copy from builder stage to ensure we have the production config
+COPY --from=builder --chown=backstage:backstage /app/app-config*.yaml ./
+
+# Switch to non-root user
+USER backstage
+
+# Expose port
+EXPOSE 7007
+
+# Health check - use root endpoint which doesn't require authentication
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=5 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:7007/ || exit 1
+
+# Start the application
+# Use yarn workspace to run the backend start script
+# Backstage CLI automatically loads app-config.production.yaml when NODE_ENV=production
+# But we can also explicitly specify config files if needed
+CMD ["yarn", "workspace", "backend", "start"]
+
