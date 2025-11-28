@@ -1,0 +1,7 @@
+claude-agent-sdk
+websockets
+python-dotenv
+requests
+aiohttp
+google-cloud-aiplatform
+google-auth

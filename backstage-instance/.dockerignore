@@ -1,0 +1,16 @@
+.git
+.yarn/cache
+.yarn/install-state.gz
+node_modules
+# Only exclude src from packages that don't need to be built
+# Keep src for backend and app packages as they are needed for build
+packages/*/node_modules
+plugins
+*.local.yaml
+# Exclude test files and other unnecessary source files to reduce build context
+packages/*/src/**/*.test.ts
+packages/*/src/**/*.test.tsx
+packages/*/src/**/*.spec.ts
+packages/*/src/**/*.spec.tsx
+packages/*/src/**/__tests__/**
+packages/*/src/**/__mocks__/**
