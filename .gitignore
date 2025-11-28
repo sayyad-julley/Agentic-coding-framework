@@ -1,0 +1,78 @@
+# Service Account Keys & Credentials
+agents-with-claude-*.json
+*-service-account.json
+*-credentials.json
+google-service-account*.json
+*-e9365ec40584.json
+*-5ccfaaf95a84.json
+gcp-credentials.json
+
+# Environment Variables
+.env
+.env.*
+!.env.example
+!.env.template
+*.env
+deployment-config.env
+
+# API Keys & Tokens
+*_api_key*
+*_API_KEY*
+*_token*
+*_TOKEN*
+*_secret*
+*_SECRET*
+*_password*
+*_PASSWORD*
+
+# AWS Credentials
+*.pem
+*.key
+*.p12
+*.pfx
+aws-credentials
+.aws/
+
+# Google Cloud Credentials
+gcloud/
+
+# SSH Keys
+id_rsa
+id_rsa.pub
+id_ed25519
+id_ed25519.pub
+*.ppk
+known_hosts
+
+# Certificates
+*.crt
+*.cer
+*.cert
+
+# Database Credentials
+*.db
+*.sqlite
+*.sqlite3
+database.yml
+db_config.json
+
+# Docker Secrets
+docker-compose.override.yml
+.secrets/
+
+# Configuration Files with Secrets
+config.local.*
+*_local.*
+*_production.*
+*_staging.*
+secrets.yaml
+secrets.yml
+credentials.yaml
+credentials.yml
+
+# Backup Files
+*.bak
+*.backup
+*.old
+*~
+
